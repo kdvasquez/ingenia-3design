@@ -1,0 +1,16 @@
+node_modules/
+web/dist/
+web/.angular/
+.env
+__pycache__/
+*.pyc
+*.db
+uploads/
+.DS_Store
+
+# local tooling
+venv/
+.venv/
+.pytest_cache/
+.vscode/
+.idea/
