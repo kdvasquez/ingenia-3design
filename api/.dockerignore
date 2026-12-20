@@ -1,0 +1,12 @@
+# Keep the image small and free of local data and secrets.
+.env
+.env.*
+uploads/
+tests/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+requirements-dev.txt
+pytest.ini
+ruff.toml

@@ -3,6 +3,7 @@
  */
 import { Injectable, signal, computed, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
+import { API_BASE } from './api-base';
 export interface Product {
   id: number;
   name: string;
@@ -32,7 +33,7 @@ export const money = (n: number) => 'S/ ' + Number(n).toFixed(2);
 export class Api {
   http = inject(HttpClient);
   products(p: { category?: string; offers?: boolean; featured?: boolean }) {
-    return this.http.get<Product[]>('/api/products', {
+    return this.http.get<Product[]>(`${API_BASE}/api/products`, {
       params: {
         ...(p.category ? { category: p.category } : {}),
         ...(p.offers ? { offers: true } : {}),
@@ -41,38 +42,48 @@ export class Api {
     });
   }
   order(body: unknown) {
-    return this.http.post<OrderResult>('/api/orders', body);
+    return this.http.post<OrderResult>(`${API_BASE}/api/orders`, body);
   }
   voucher(id: number, token: string, file: File) {
     const f = new FormData();
     f.append('token', token);
     f.append('file', file);
-    return this.http.post(`/api/orders/${id}/comprobante`, f);
+    return this.http.post(`${API_BASE}/api/orders/${id}/comprobante`, f);
   }
   contact(body: unknown) {
-    return this.http.post<{ id: number }>('/api/contact', body);
+    return this.http.post<{ id: number }>(`${API_BASE}/api/contact`, body);
   }
   adminContacts(key: string) {
-    return this.http.get<AdminContact[]>('/api/admin/contacts', { headers: { 'X-Admin-Key': key } });
+    return this.http.get<AdminContact[]>(`${API_BASE}/api/admin/contacts`, {
+      headers: { 'X-Admin-Key': key },
+    });
   }
   quote(f: FormData) {
-    return this.http.post<{ id: number }>('/api/quotes', f);
+    return this.http.post<{ id: number }>(`${API_BASE}/api/quotes`, f);
   }
   // Panel de la dueña
   adminOrders(key: string) {
-    return this.http.get<AdminOrder[]>('/api/admin/orders', { headers: { 'X-Admin-Key': key } });
+    return this.http.get<AdminOrder[]>(`${API_BASE}/api/admin/orders`, { headers: { 'X-Admin-Key': key } });
   }
   adminQuotes(key: string) {
-    return this.http.get<AdminQuote[]>('/api/admin/quotes', { headers: { 'X-Admin-Key': key } });
+    return this.http.get<AdminQuote[]>(`${API_BASE}/api/admin/quotes`, { headers: { 'X-Admin-Key': key } });
   }
   setOrder(key: string, id: number, status: string) {
-    return this.http.patch(`/api/admin/orders/${id}/estado`, { status }, { headers: { 'X-Admin-Key': key } });
+    return this.http.patch(
+      `${API_BASE}/api/admin/orders/${id}/estado`,
+      { status },
+      { headers: { 'X-Admin-Key': key } },
+    );
   }
   setQuote(key: string, id: number, status: string) {
-    return this.http.patch(`/api/admin/quotes/${id}/estado`, { status }, { headers: { 'X-Admin-Key': key } });
+    return this.http.patch(
+      `${API_BASE}/api/admin/quotes/${id}/estado`,
+      { status },
+      { headers: { 'X-Admin-Key': key } },
+    );
   }
   adminFile(key: string, name: string) {
-    return this.http.get(`/api/admin/files/${name}`, {
+    return this.http.get(`${API_BASE}/api/admin/files/${name}`, {
       headers: { 'X-Admin-Key': key },
       responseType: 'blob',
     });

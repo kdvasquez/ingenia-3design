@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, create_engine, select
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
 from notify import notify_owner, send_email
@@ -34,8 +35,42 @@ WEAK_ADMIN_KEYS = {"", "cambia-esta-clave"}  # the panel stays closed until a re
 DEV_DOCS = SITE_URL.startswith(
     ("http://localhost", "http://127.0.0.1")
 )  # API docs only on a developer machine
+PRODUCTION = not DEV_DOCS  # any public SITE_URL means the strict production checks apply
+# How many reverse proxies (load balancers) sit in front of the API and append to X-Forwarded-For.
+# 0 = ignore the header (local / docker compose). Render, Railway, one Nginx: 1. See docs/DEPLOYMENT.md.
+TRUSTED_PROXY_HOPS = max(0, int(os.getenv("TRUSTED_PROXY_HOPS", "0")))
+# Largest request body accepted. Quotes carry up to 3 images of 5 MB each, so the default leaves room for that.
+MAX_BODY_BYTES = int(float(os.getenv("MAX_BODY_MB", "16")) * 1024 * 1024)
+DEFAULT_DB_PASSWORDS = {"", "ingenia", "postgres", "password"}
 
-engine = create_engine(os.getenv("DATABASE_URL", "postgresql+psycopg://ingenia:ingenia@localhost/ingenia"))
+
+def database_url(raw: str) -> str:
+    """Hosts like Render hand out postgres:// or postgresql:// URLs; this app talks to Postgres through psycopg 3."""
+    for prefix in ("postgres://", "postgresql://"):
+        if raw.startswith(prefix):
+            return "postgresql+psycopg://" + raw[len(prefix) :]
+    return raw
+
+
+DATABASE_URL = database_url(
+    os.getenv("DATABASE_URL", "postgresql+psycopg://ingenia:ingenia@localhost/ingenia")
+)
+
+
+def config_problems(site_url: str, admin_key: str, db_url: str) -> list[str]:
+    """Settings that are fine on a laptop but unsafe on the internet. Checked at startup in production."""
+    problems = []
+    if not site_url.startswith("https://"):
+        problems.append("SITE_URL must be the public https:// address of the web shop.")
+    if admin_key in WEAK_ADMIN_KEYS or len(admin_key) < 20:
+        problems.append("ADMIN_KEY must be a random key of at least 20 characters.")
+    url = make_url(db_url)
+    if url.get_backend_name() != "sqlite" and (url.password or "") in DEFAULT_DB_PASSWORDS:
+        problems.append("DATABASE_URL uses an empty or default database password.")
+    return problems
+
+
+engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 SessionLocal = sessionmaker(engine)
 
 
@@ -229,7 +264,13 @@ def seed_products() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    if os.getenv("ADMIN_KEY", "") in WEAK_ADMIN_KEYS:
+    if PRODUCTION:
+        problems = config_problems(SITE_URL, os.getenv("ADMIN_KEY", ""), DATABASE_URL)
+        for problem in problems:
+            log.error("Unsafe production setting: %s", problem)
+        if problems:
+            raise RuntimeError("Refusing to start with unsafe production settings (see the errors above).")
+    elif os.getenv("ADMIN_KEY", "") in WEAK_ADMIN_KEYS:
         log.warning(
             "ADMIN_KEY is empty or still the placeholder: the /admin panel is closed. Set a real key in .env."
         )
@@ -245,11 +286,67 @@ app = FastAPI(
     docs_url="/docs" if DEV_DOCS else None,
     openapi_url="/openapi.json" if DEV_DOCS else None,
 )
+
+
+class BodySizeLimit:
+    """Reject request bodies larger than MAX_BODY_BYTES before they are read into memory or onto disk."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        limit_bytes = MAX_BODY_BYTES
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        if declared.isdigit() and int(declared) > limit_bytes:
+            return await self.reject(send)
+        received, too_large, replaced = 0, False, False
+
+        async def counted_receive():
+            nonlocal received, too_large
+            if too_large:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit_bytes:  # also catches bodies sent without a Content-Length
+                    too_large = True
+                    return {"type": "http.disconnect"}  # stop reading; the app gives up on the request
+            return message
+
+        async def guarded_send(message):
+            nonlocal replaced
+            if too_large:  # whatever the app answered (often a 400), the visitor gets a clear 413
+                if not replaced:
+                    replaced = True
+                    await self.reject(send)
+                return
+            await send(message)
+
+        try:
+            await self.app(scope, counted_receive, guarded_send)
+        except Exception:
+            if not too_large:  # a real error: let the normal error handling deal with it
+                raise
+        if too_large and not replaced:
+            await self.reject(send)
+
+    @staticmethod
+    async def reject(send):
+        body = b'{"detail":"El env\xc3\xado es demasiado grande."}'
+        headers = [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]
+        await send({"type": "http.response.start", "status": 413, "headers": headers})
+        await send({"type": "http.response.body", "body": body})
+
+
+app.add_middleware(BodySizeLimit)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=list({"http://localhost:4200", SITE_URL}),
-    allow_methods=["*"],
-    allow_headers=["*"],
+    # Production: only the shop itself may call the API from a browser. Development also allows ng serve.
+    allow_origins=[SITE_URL] + ([] if PRODUCTION else ["http://localhost:4200"]),
+    allow_methods=["GET", "POST", "PATCH"],
+    allow_headers=["Content-Type", "X-Admin-Key"],
 )
 
 
@@ -261,6 +358,8 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     if request.url.path.startswith("/api/admin"):
         response.headers.setdefault("Cache-Control", "no-store")
+    if PRODUCTION:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
     return response
 
 
@@ -310,12 +409,24 @@ STATE = {
 def pay_info(method: str) -> str:
     if method == "transferencia":
         return os.getenv("BANK_INFO") or "Te enviaremos los datos de la cuenta por WhatsApp."
-    holder = os.getenv("YAPE_NAME") or "Karem Gianina Vásquez Valdivia"
-    return f"{METHOD[method]} al {PHONE} a nombre de {holder}."
+    holder = os.getenv("YAPE_NAME", "").strip()  # the account holder's name, set in .env (never in the code)
+    return f"{METHOD[method]} al {PHONE}" + (f" a nombre de {holder}." if holder else ".")
 
 
 def client_ip(request: Request) -> str:
-    return request.client.host if request.client else "?"
+    """The visitor's IP, used for rate limits and the admin lockout.
+
+    Behind TRUSTED_PROXY_HOPS proxies, each proxy appends the address it saw to X-Forwarded-For, so the
+    real visitor is that many entries from the right. Entries further left were written by the visitor and
+    can be faked, so they are never used.
+    """
+    peer = request.client.host if request.client else "?"
+    if TRUSTED_PROXY_HOPS == 0:
+        return peer
+    chain = [h.strip() for h in request.headers.get("x-forwarded-for", "").split(",") if h.strip()]
+    if not chain:
+        return peer
+    return chain[-min(TRUSTED_PROXY_HOPS, len(chain))][:64]
 
 
 _hits: dict[str, list[float]] = {}
@@ -352,6 +463,7 @@ def admin(request: Request, x_admin_key: str = Header(default="")):
         x_admin_key.encode(), key.encode()
     ):  # bytes: non-ASCII input must not crash
         _admin_fails[ip] = fails + [now]
+        log.warning("Wrong admin key from %s (%d recent failures)", ip, len(fails) + 1)
         raise HTTPException(401, "Clave incorrecta")
 
 

@@ -1,5 +1,5 @@
 # Ingenia 3Design
-Backend: `docker compose up` (API en :8000, docs en /docs). Frontend: `cd web && npm install && npm start` (http://localhost:4200).
+Backend: `docker compose up` (API en :8000, docs en /docs). Para publicar la web: `docs/DEPLOYMENT.md`. Frontend: `cd web && npm install && npm start` (http://localhost:4200).
 
 ## Pedidos, adelanto del 50 % y avisos
 1. El cliente arma su pedido (o pide una **cotización** con fotos en `/cotizar`).

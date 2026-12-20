@@ -319,3 +319,76 @@ def test_security_headers_are_sent(client):
     r = client.get("/api/products")
     assert r.headers["x-content-type-options"] == "nosniff" and r.headers["x-frame-options"] == "DENY"
     assert client.get("/api/admin/orders", headers=ADMIN).headers["cache-control"] == "no-store"
+
+
+# --- deployment safety -------------------------------------------------------------------------------------
+
+STRONG = "x" * 32
+
+
+def test_production_settings_are_checked():
+    good = main.config_problems(
+        "https://ingenia3design.com", STRONG, "postgresql+psycopg://u:S3cret-pass@h/db"
+    )
+    assert good == []
+    problems = main.config_problems(
+        "http://ingenia3design.com", "short", "postgresql+psycopg://u:ingenia@h/db"
+    )
+    assert len(problems) == 3
+    assert main.config_problems("https://a.pe", "cambia-esta-clave", "sqlite:///x.db") != []
+
+
+def test_host_database_urls_use_psycopg():
+    assert main.database_url("postgres://u:p@h/db") == "postgresql+psycopg://u:p@h/db"
+    assert main.database_url("postgresql://u:p@h/db") == "postgresql+psycopg://u:p@h/db"
+    assert main.database_url("postgresql+psycopg://u:p@h/db") == "postgresql+psycopg://u:p@h/db"
+
+
+def test_forwarded_ip_only_trusted_from_configured_proxies(client, monkeypatch):
+    wrong = {"X-Admin-Key": "nope", "X-Forwarded-For": "1.1.1.1, 203.0.113.7"}
+    monkeypatch.setattr(main, "TRUSTED_PROXY_HOPS", 0)
+    client.get("/api/admin/orders", headers=wrong)
+    assert "testclient" in main._admin_fails  # header ignored without a configured proxy
+    main._admin_fails.clear()
+    monkeypatch.setattr(main, "TRUSTED_PROXY_HOPS", 1)
+    client.get("/api/admin/orders", headers=wrong)
+    assert list(main._admin_fails) == ["203.0.113.7"]  # the proxy's entry, never the faked one on the left
+
+
+def test_faked_forwarded_header_cannot_dodge_the_admin_lockout(client, monkeypatch):
+    monkeypatch.setattr(main, "TRUSTED_PROXY_HOPS", 1)
+    codes = [
+        client.get(
+            "/api/admin/orders",
+            headers={"X-Admin-Key": "nope", "X-Forwarded-For": f"10.0.0.{i}, 198.51.100.9"},
+        ).status_code
+        for i in range(12)
+    ]
+    assert codes[:10] == [401] * 10 and codes[10:] == [429, 429]
+
+
+def test_oversized_bodies_are_refused(client, monkeypatch):
+    monkeypatch.setattr(main, "MAX_BODY_BYTES", 1000)
+    r = client.post("/api/contact", content=b"x" * 2000, headers={"Content-Type": "application/json"})
+    assert r.status_code == 413
+
+    def chunks():  # no Content-Length: the body is counted as it arrives
+        for _ in range(5):
+            yield b"x" * 400
+
+    r = client.post("/api/contact", content=chunks(), headers={"Content-Type": "application/json"})
+    assert r.status_code == 413
+
+
+def test_payment_text_without_a_holder_name(monkeypatch):
+    monkeypatch.delenv("YAPE_NAME", raising=False)
+    assert main.pay_info("yape") == f"Yape al {main.PHONE}."
+    monkeypatch.setenv("YAPE_NAME", "Titular Prueba")
+    assert main.pay_info("plin") == f"Plin al {main.PHONE} a nombre de Titular Prueba."
+
+
+def test_cors_allows_only_known_origins(client):
+    evil = client.options(
+        "/api/orders", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"}
+    )
+    assert "access-control-allow-origin" not in evil.headers

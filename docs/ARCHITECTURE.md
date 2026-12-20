@@ -128,11 +128,16 @@ Emails are only written to the log until SMTP is configured in `.env` (see the c
 - Responses carry `X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy`; admin responses are never cached.
 - The interactive API docs (`/docs`) exist only when `SITE_URL` is a localhost address.
 
+Production guards added for deployment (see `docs/DEPLOYMENT.md`):
+
+- With a public `SITE_URL` the API refuses to start unless `SITE_URL` is `https://`, `ADMIN_KEY` has 20+ random characters and the database password is not a default one.
+- `TRUSTED_PROXY_HOPS` tells the API how many proxies sit in front of it, so rate limits and the admin lockout use the visitor's real IP. Addresses a visitor writes into `X-Forwarded-For` themselves are ignored.
+- Request bodies over `MAX_BODY_MB` (16 MB) are refused with 413 before they are stored.
+- CORS allows only `SITE_URL` in production; HSTS is sent; the container runs as an unprivileged user.
+
 Known gaps, in priority order:
 
 1. Unpaid orders never expire, so stock stays held (needs a scheduled job that cancels old `pendiente` orders).
-2. Behind a proxy or CDN every visitor looks like one IP, which breaks the per-IP limits (needs trusted forwarded headers).
-3. No limit on request body size before the app reads it (set one in the reverse proxy that serves the site).
-4. The API container runs as root and the database uses the default password `ingenia`.
-5. Angular 18 is out of support and `npm audit` lists advisories against it; most concern features this site does not use (server rendering, i18n), but plan an upgrade.
-6. Nothing yet serves the built frontend in production (no web Dockerfile or proxy config), so security headers and HTTPS for the site itself are still to do.
+2. Rate limits live in memory: they reset when the API restarts and only work with one API instance.
+3. Angular 18 is out of support and `npm audit` lists advisories against it; they concern features this site does not use (server rendering transfer cache, XSRF cookies, user-chosen date/number formats), but plan an upgrade to a supported version.
+4. A quote cannot become a tracked order, and there is no product editor in `/admin`.
