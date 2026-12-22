@@ -18,6 +18,7 @@ services:
       DEPOSIT_PERCENT: ${DEPOSIT_PERCENT:-50}
       YAPE_NAME: ${YAPE_NAME:-}
       BANK_INFO: ${BANK_INFO:-Te enviaremos los datos de la cuenta por WhatsApp.}
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}

@@ -8,7 +8,14 @@ os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 os.environ["UPLOAD_DIR"] = f"{_tmp}/uploads"
 os.environ["ADMIN_KEY"] = "test-admin-key"
 os.environ["DEPOSIT_PERCENT"] = "50"
-for var in ("SMTP_HOST", "OWNER_EMAIL", "WHATSAPP_TOKEN", "WHATSAPP_PHONE_ID", "OWNER_WHATSAPP"):
+for var in (
+    "BREVO_API_KEY",
+    "SMTP_HOST",
+    "OWNER_EMAIL",
+    "WHATSAPP_TOKEN",
+    "WHATSAPP_PHONE_ID",
+    "OWNER_WHATSAPP",
+):
     os.environ.pop(var, None)  # never send real emails or WhatsApp messages from tests
 
 import pytest

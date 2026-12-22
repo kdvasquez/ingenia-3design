@@ -16,9 +16,19 @@ from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPE
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, EmailStr, Field, field_validator
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, create_engine, select
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    Numeric,
+    String,
+    create_engine,
+    select,
+)
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
@@ -26,8 +36,6 @@ from notify import notify_owner, send_email
 from seed_data import SEED
 
 DEPOSIT_PERCENT = Decimal(os.getenv("DEPOSIT_PERCENT", "50"))
-UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "./uploads"))
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 SITE_URL = os.getenv("SITE_URL", "http://localhost:4200").rstrip("/")
 PHONE = "941 411 955"
 log = logging.getLogger("ingenia")
@@ -147,6 +155,16 @@ class Contact(Base):
     email: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     order_ref: Mapped[str] = mapped_column(String(20), default="")
     message: Mapped[str] = mapped_column(String(1500))
+
+
+class Upload(Base):
+    """Payment receipts and quote photos. Kept in the database (not on disk) so they survive restarts and
+    redeploys on hosts without a persistent disk, and are included in every database backup."""
+
+    __tablename__ = "uploads"
+    name: Mapped[str] = mapped_column(String(40), primary_key=True)  # <32 hex>.<jpg|png|webp>
+    created: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 class ProductOut(BaseModel):
@@ -471,7 +489,8 @@ MAGIC = [(b"\xff\xd8\xff", "jpg", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "png", "
 MIME = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
 
 
-async def save_image(f: UploadFile) -> str:
+async def save_image(f: UploadFile, s: Session) -> str:
+    """Check that the upload is a real JPG/PNG/WEBP under 5 MB and add it to the session under a random name."""
     data = await f.read(5 * 1024 * 1024 + 1)
     if len(data) > 5 * 1024 * 1024:
         raise HTTPException(413, "Cada imagen debe pesar menos de 5 MB.")
@@ -482,12 +501,13 @@ async def save_image(f: UploadFile) -> str:
     if not ext:
         raise HTTPException(422, "Solo se aceptan imágenes JPG, PNG o WEBP.")
     name = f"{uuid.uuid4().hex}.{ext}"
-    (UPLOAD_DIR / name).write_bytes(data)
+    s.add(Upload(name=name, data=data))
     return name
 
 
-def attach(name: str):
-    return (name, (UPLOAD_DIR / name).read_bytes(), MIME[name.rsplit(".", 1)[1]])
+def attach(s: Session, name: str):
+    """An uploaded image as an email attachment: (file name, bytes, MIME type)."""
+    return (name, s.get(Upload, name).data, MIME[name.rsplit(".", 1)[1]])
 
 
 @app.get("/api/config")
@@ -567,15 +587,15 @@ async def upload_voucher(
         raise HTTPException(404, "Pedido no encontrado")
     if o.status != "pendiente":
         raise HTTPException(409, "Este pedido ya no acepta comprobantes. Escríbenos por WhatsApp.")
-    previous, o.voucher = o.voucher, await save_image(file)
+    previous, o.voucher = o.voucher, await save_image(file, s)
+    if previous and (old := s.get(Upload, previous)):
+        s.delete(old)  # don't keep replaced screenshots
     s.commit()
-    if previous:
-        (UPLOAD_DIR / previous).unlink(missing_ok=True)  # don't leave replaced screenshots behind
     bg.add_task(
         notify_owner,
         f"Comprobante del pedido #{o.id}",
         f"{o.name} subió su comprobante (adelanto {money(o.deposit)}). Confírmalo en {SITE_URL}/admin",
-        [attach(o.voucher)],
+        [attach(s, o.voucher)],
     )
     return {"ok": True}
 
@@ -603,7 +623,7 @@ async def create_quote(
         raise HTTPException(422, "Puedes subir hasta 3 imágenes.")
     if email and (len(email) > 120 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email)):
         raise HTTPException(422, "Correo no válido.")
-    names = [await save_image(f) for f in files]
+    names = [await save_image(f, s) for f in files]
     q = Quote(name=name, phone=phone, email=email or None, description=description, files=",".join(names))
     s.add(q)
     s.commit()
@@ -618,7 +638,7 @@ async def create_quote(
         notify_owner,
         f"Cotización nueva #{q.id}",
         f"{name}, cel. {phone}. Pide: {description[:300]}. {len(names)} imagen(es). Revisa: {SITE_URL}/admin",
-        [attach(n) for n in names],
+        [attach(s, n) for n in names],
     )
     return {"id": q.id}
 
@@ -766,10 +786,11 @@ def quote_status(qid: int, data: StatusIn, s: Session = Depends(db)):
 
 
 @app.get("/api/admin/files/{name}", dependencies=[Depends(admin)])
-def admin_file(name: str):
-    if not re.fullmatch(r"[0-9a-f]{32}\.(jpg|png|webp)", name) or not (UPLOAD_DIR / name).exists():
+def admin_file(name: str, s: Session = Depends(db)):
+    upload = s.get(Upload, name) if re.fullmatch(r"[0-9a-f]{32}\.(jpg|png|webp)", name) else None
+    if not upload:
         raise HTTPException(404)
-    return FileResponse(UPLOAD_DIR / name, media_type=MIME[name.rsplit(".", 1)[1]])
+    return Response(upload.data, media_type=MIME[name.rsplit(".", 1)[1]])
 
 
 @app.get("/api/admin/contacts", dependencies=[Depends(admin)])

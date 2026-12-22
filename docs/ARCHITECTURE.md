@@ -30,8 +30,8 @@ Why two programs instead of one? Angular only runs in the browser, so it cannot 
 └─────────────────────┘                        └──────┬──────────────┬─────────┘
                                                       │              │
                                               ┌───────▼──────┐   ┌───▼─────────────────┐
-                                              │ PostgreSQL   │   │ uploads/ (volume)   │
-                                              │ tables       │   │ payment screenshots │
+                                              │ PostgreSQL   │   │ email: Brevo API    │
+                                              │ tables +     │   │ or SMTP             │
                                               └──────────────┘   └─────────────────────┘
 ```
 
@@ -133,6 +133,8 @@ Production guards added for deployment (see `docs/DEPLOYMENT.md`):
 - With a public `SITE_URL` the API refuses to start unless `SITE_URL` is `https://`, `ADMIN_KEY` has 20+ random characters and the database password is not a default one.
 - `TRUSTED_PROXY_HOPS` tells the API how many proxies sit in front of it, so rate limits and the admin lockout use the visitor's real IP. Addresses a visitor writes into `X-Forwarded-For` themselves are ignored.
 - Request bodies over `MAX_BODY_MB` (16 MB) are refused with 413 before they are stored.
+- Receipts and quote photos are stored in the database (`uploads` table), so they survive restarts on hosts without a disk and are part of every database backup.
+- Email goes through Brevo's HTTPS API when `BREVO_API_KEY` is set (free hosts block SMTP), otherwise SMTP.
 - CORS allows only `SITE_URL` in production; HSTS is sent; the container runs as an unprivileged user.
 
 Known gaps, in priority order:

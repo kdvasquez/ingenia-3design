@@ -121,9 +121,11 @@ def test_replacing_a_voucher_deletes_the_old_file(client, product):
     _voucher(client, order)
     first = client.get("/api/admin/orders", headers=ADMIN).json()
     first = next(o for o in first if o["id"] == order["id"])["voucher"]
-    assert (main.UPLOAD_DIR / first).exists()
+    with main.SessionLocal() as s:
+        assert s.get(main.Upload, first) is not None
     _voucher(client, order, content=PNG + b"2")
-    assert not (main.UPLOAD_DIR / first).exists()
+    with main.SessionLocal() as s:
+        assert s.get(main.Upload, first) is None
 
 
 def test_voucher_refused_once_order_is_not_pending(client, product):
@@ -392,3 +394,88 @@ def test_cors_allows_only_known_origins(client):
         "/api/orders", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"}
     )
     assert "access-control-allow-origin" not in evil.headers
+
+
+# --- uploads in the database, email through Brevo --------------------------------------------------------
+
+
+def test_uploaded_images_live_in_the_database(client, product):
+    order = client.post("/api/orders", json=order_body(product["id"])).json()
+    assert _voucher(client, order, content=PNG + b"db").status_code == 200
+    name = next(o for o in client.get("/api/admin/orders", headers=ADMIN).json() if o["id"] == order["id"])[
+        "voucher"
+    ]
+    r = client.get(f"/api/admin/files/{name}", headers=ADMIN)
+    assert r.status_code == 200 and r.content == PNG + b"db" and r.headers["content-type"] == "image/png"
+    assert client.get("/api/admin/files/" + "0" * 32 + ".png", headers=ADMIN).status_code == 404
+    assert client.get("/api/admin/files/../main.py", headers=ADMIN).status_code == 404
+
+
+def test_quote_images_are_stored_and_attached(client, monkeypatch):
+    sent = []
+    monkeypatch.setattr(
+        main, "notify_owner", lambda subject, text, attachments=None: sent.append(attachments)
+    )
+    files = [("files", ("a.png", PNG + b"a", "image/png")), ("files", ("b.png", PNG + b"b", "image/png"))]
+    data = {"name": "Ana", "phone": "999888777", "description": "Un funko de mi perro"}
+    assert client.post("/api/quotes", data=data, files=files).status_code == 201
+    assert [a[1] for a in sent[-1]] == [PNG + b"a", PNG + b"b"]
+
+
+class _FakeResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        return b"{}"
+
+
+def test_brevo_is_used_when_configured(monkeypatch):
+    import json as _json
+
+    import notify
+
+    calls = []
+
+    def fake_urlopen(req, timeout):
+        calls.append((req.full_url, dict(req.header_items()), _json.loads(req.data)))
+        return _FakeResponse()
+
+    monkeypatch.setenv("BREVO_API_KEY", "test-brevo-key")
+    monkeypatch.setenv("MAIL_FROM", "Ingenia 3Design <pedidos@example.com>")
+    monkeypatch.setattr(notify.urllib.request, "urlopen", fake_urlopen)
+    notify.send_email("ana@example.com", "Hola", "Texto", [("r.png", b"abc", "image/png")])
+    url, headers, body = calls[0]
+    assert url == notify.BREVO_URL and headers["Api-key"] == "test-brevo-key"
+    assert body["sender"] == {"name": "Ingenia 3Design", "email": "pedidos@example.com"}
+    assert body["to"] == [{"email": "ana@example.com"}] and body["attachment"][0]["content"] == "YWJj"
+
+
+def test_brevo_retries_without_attachments_and_never_raises(monkeypatch):
+    import io
+    import urllib.error
+
+    import notify
+
+    bodies = []
+
+    def fake_urlopen(req, timeout):
+        bodies.append(req.data)
+        if len(bodies) == 1:
+            raise urllib.error.HTTPError(req.full_url, 400, "bad attachment", {}, io.BytesIO(b""))
+        return _FakeResponse()
+
+    monkeypatch.setenv("BREVO_API_KEY", "k")
+    monkeypatch.setenv("MAIL_FROM", "x@example.com")
+    monkeypatch.setattr(notify.urllib.request, "urlopen", fake_urlopen)
+    notify.send_email("a@example.com", "S", "B", [("r.webp", b"x", "image/webp")])
+    assert len(bodies) == 2 and b"attachment" not in bodies[1]
+
+    def broken(req, timeout):
+        raise OSError("network down")
+
+    monkeypatch.setattr(notify.urllib.request, "urlopen", broken)
+    notify.send_email("a@example.com", "S", "B")  # logged, not raised
