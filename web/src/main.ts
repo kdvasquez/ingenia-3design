@@ -4,8 +4,13 @@
 import { bootstrapApplication } from '@angular/platform-browser';
 import { provideRouter, withInMemoryScrolling, withRouterConfig } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
+import { registerLocaleData } from '@angular/common';
+import localeEsPe from '@angular/common/locales/es-PE';
+import { LOCALE_ID } from '@angular/core';
 import { AppComponent } from './app/shell';
 import { routes } from './app/routes';
+// Dates in Spanish as written in Peru ("jueves 24 de diciembre").
+registerLocaleData(localeEsPe);
 bootstrapApplication(AppComponent, {
   providers: [
     provideRouter(
@@ -16,5 +21,6 @@ bootstrapApplication(AppComponent, {
       withRouterConfig({ onSameUrlNavigation: 'reload' }),
     ),
     provideHttpClient(),
+    { provide: LOCALE_ID, useValue: 'es-PE' },
   ],
 });
