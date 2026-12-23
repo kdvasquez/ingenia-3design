@@ -72,7 +72,7 @@ Nothing else to do here. The API creates the tables and loads the sample product
 | `OWNER_EMAIL` | Where order, quote and message alerts go | For email |
 | `DEPOSIT_PERCENT` | `50` | Optional |
 | `UNPAID_ORDER_HOURS` | `48`: orders without a receipt are cancelled after this long and their stock returns | Optional |
-| `OWNER_WHATSAPP`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID`, `WHATSAPP_TEMPLATE` | See README | Optional |
+| `OWNER_WHATSAPP`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID`, `WHATSAPP_TEMPLATE` | See docs/GUIA-DUENA.md | Optional |
 
 Don't set `PORT`; Render sets it. No disk is needed, because uploads are stored in the database.
 

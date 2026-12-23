@@ -1,6 +1,6 @@
 # How Ingenia 3Design works
 
-A guide for the developer (you) on what each piece is, how they talk to each other, and what happens when a customer buys something. The `README.md` in the root is for the shop owner and is written in Spanish.
+A guide for the developer (you) on what each piece is, how they talk to each other, and what happens when a customer buys something. The `README.md` in the root presents the project; the shop owner's guide is `docs/GUIA-DUENA.md` (Spanish).
 
 ## The tech stack
 
