@@ -19,3 +19,9 @@ Si quieres mostrar un QR de Yape, guarda la imagen como `web/public/pagos/qr.png
 Si ya tenías la base de datos, los pedidos no se borran: las columnas nuevas se agregan solas al iniciar.
 
 Si guardas una foto de tu trabajo como `web/public/proceso.jpg`, aparece sola en la página "Nosotros". Si no existe, no se muestra nada.
+
+## Panel de la dueña (/admin)
+- **Pedidos:** confirma el adelanto después de verlo en tu Yape/Plin. Los pedidos sin comprobante se cancelan solos a las 48 horas y el stock vuelve.
+- **Productos:** cambia precios, ofertas, stock y descripciones; oculta productos agotados o que ya no vendes; agrega productos nuevos con una foto del celular (se ajusta sola).
+- Cada cliente tiene la página de su pedido (el enlace le llega por correo y va en su mensaje de WhatsApp).
+

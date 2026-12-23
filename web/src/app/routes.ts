@@ -4,6 +4,7 @@
 import { Routes } from '@angular/router';
 import { Home, Catalogo, Nosotros, Testimonios, Contacto } from './pages';
 import { Carrito } from './carrito';
+import { Pedido } from './pedido';
 import { Cotizar } from './cotizar';
 import { Admin } from './admin';
 import { Politica } from './politicas';
@@ -41,5 +42,6 @@ export const routes: Routes = [
     title: 'Términos del servicio | Ingenia 3Design',
   },
   { path: 'carrito', component: Carrito, title: 'Tu pedido | Ingenia 3Design' },
+  { path: 'pedido/:id', component: Pedido, title: 'Tu pedido | Ingenia 3Design' },
   { path: '**', redirectTo: '' },
 ];

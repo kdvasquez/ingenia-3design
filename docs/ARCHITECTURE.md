@@ -128,6 +128,13 @@ Emails are only written to the log until SMTP is configured in `.env` (see the c
 - Responses carry `X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy`; admin responses are never cached.
 - The interactive API docs (`/docs`) exist only when `SITE_URL` is a localhost address.
 
+## Features added for the launch
+
+- **Customer order page** `/pedido/<id>?t=<token>` (`web/src/app/pedido.ts`, `GET /api/orders/{id}` with the token in the `X-Order-Token` header). Checkout lands there; the link also goes in the confirmation email and the WhatsApp message. It shows the payment steps, the deadline and the current status.
+- **Unpaid orders expire** after `UNPAID_ORDER_HOURS` (48) without a receipt: `expire_unpaid_orders` in `api/main.py` cancels them, returns the stock and emails the customer. It runs on normal traffic at most every 5 minutes, so no scheduler is needed. Orders with a receipt are never auto-cancelled.
+- **Product editor** in `/admin` → Productos (`web/src/app/admin-products.ts`, `/api/admin/products...`): edit price, offer price, stock, text, featured; hide products (they stay in old orders); add new products with a photo. Photos are resized to 1600 px WEBP with Pillow, which also drops EXIF data such as the phone's GPS location, and are served publicly from `/api/images/<name>`. Receipts and quote photos are never served there.
+- The sample catalog is loaded only into an **empty** database, so the owner's edits are never overwritten.
+
 Production guards added for deployment (see `docs/DEPLOYMENT.md`):
 
 - With a public `SITE_URL` the API refuses to start unless `SITE_URL` is `https://`, `ADMIN_KEY` has 20+ random characters and the database password is not a default one.

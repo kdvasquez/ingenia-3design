@@ -36,6 +36,9 @@ def send_email(to: str, subject: str, body: str, attachments: list[Attachment] |
             send_via_brevo(to, subject, body, attachments)
         else:
             send_via_smtp(to, subject, body, attachments)
+    except urllib.error.HTTPError as e:  # Brevo says why it refused: show that, not a long traceback
+        reason = e.read().decode(errors="replace")[:300]
+        log.error("No se pudo enviar el correo a %s: Brevo respondió %s %s", to, e.code, reason)
     except Exception:
         log.exception("No se pudo enviar el correo a %s", to)
 

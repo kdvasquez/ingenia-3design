@@ -3,6 +3,7 @@
  */
 import { Injectable, signal, computed, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
+import { map } from 'rxjs';
 import { API_BASE } from './api-base';
 export interface Product {
   id: number;
@@ -15,6 +16,12 @@ export interface Product {
   image_url: string | null;
   featured: boolean;
 }
+export interface AdminProduct extends Product {
+  active: boolean;
+}
+/** Photos uploaded in /admin are served by the API; the original catalog photos live with the website. */
+export const imgUrl = (u: string | null) => (u && u.startsWith('/api/') ? API_BASE + u : u);
+const withImg = <T extends Product>(p: T): T => ({ ...p, image_url: imgUrl(p.image_url) });
 export const CATEGORIES: Record<string, string> = {
   coleccionables: 'Coleccionables',
   decoracion: 'Decoración para el hogar',
@@ -33,13 +40,41 @@ export const money = (n: number) => 'S/ ' + Number(n).toFixed(2);
 export class Api {
   http = inject(HttpClient);
   products(p: { category?: string; offers?: boolean; featured?: boolean }) {
-    return this.http.get<Product[]>(`${API_BASE}/api/products`, {
-      params: {
-        ...(p.category ? { category: p.category } : {}),
-        ...(p.offers ? { offers: true } : {}),
-        ...(p.featured ? { featured: true } : {}),
-      },
-    });
+    return this.http
+      .get<Product[]>(`${API_BASE}/api/products`, {
+        params: {
+          ...(p.category ? { category: p.category } : {}),
+          ...(p.offers ? { offers: true } : {}),
+          ...(p.featured ? { featured: true } : {}),
+        },
+      })
+      .pipe(map((list) => list.map(withImg)));
+  }
+  /** The customer's own order page. The token goes in a header so it stays out of server logs. */
+  orderPage(id: number, token: string) {
+    return this.http.get<OrderPage>(`${API_BASE}/api/orders/${id}`, { headers: { 'X-Order-Token': token } });
+  }
+  adminProducts(key: string) {
+    return this.http
+      .get<AdminProduct[]>(`${API_BASE}/api/admin/products`, { headers: { 'X-Admin-Key': key } })
+      .pipe(map((list) => list.map(withImg)));
+  }
+  createProduct(key: string, body: unknown) {
+    return this.http
+      .post<AdminProduct>(`${API_BASE}/api/admin/products`, body, { headers: { 'X-Admin-Key': key } })
+      .pipe(map(withImg));
+  }
+  updateProduct(key: string, id: number, body: unknown) {
+    return this.http
+      .patch<AdminProduct>(`${API_BASE}/api/admin/products/${id}`, body, { headers: { 'X-Admin-Key': key } })
+      .pipe(map(withImg));
+  }
+  productPhoto(key: string, id: number, file: File) {
+    const f = new FormData();
+    f.append('file', file);
+    return this.http
+      .post<AdminProduct>(`${API_BASE}/api/admin/products/${id}/foto`, f, { headers: { 'X-Admin-Key': key } })
+      .pipe(map(withImg));
   }
   order(body: unknown) {
     return this.http.post<OrderResult>(`${API_BASE}/api/orders`, body);
@@ -96,6 +131,25 @@ export interface OrderResult {
   deposit: number;
   balance: number;
   pay_info: string;
+  link: string;
+}
+export interface OrderPage {
+  id: number;
+  created: string;
+  first_name: string;
+  status: 'pendiente' | 'adelanto_pagado' | 'pagado' | 'cancelado';
+  status_label: string;
+  items: { name: string; qty: number; unit_price: number }[];
+  total: number;
+  deposit: number;
+  balance: number;
+  payment_method: string;
+  pay_info: string;
+  delivery: string;
+  has_voucher: boolean;
+  has_email: boolean;
+  expires_at: string | null;
+  confirm_promise: string;
 }
 export interface AdminOrder {
   id: number;
@@ -113,6 +167,7 @@ export interface AdminOrder {
   deposit: number;
   voucher: string | null;
   notes: string;
+  link: string;
   items: { name: string; qty: number; unit_price: number }[];
 }
 export interface AdminContact {

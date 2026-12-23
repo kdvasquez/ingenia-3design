@@ -5,8 +5,9 @@ import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
+from io import BytesIO
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -17,6 +18,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
+from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import (
     Boolean,
@@ -27,6 +29,7 @@ from sqlalchemy import (
     Numeric,
     String,
     create_engine,
+    func,
     select,
 )
 from sqlalchemy.engine import make_url
@@ -50,6 +53,10 @@ TRUSTED_PROXY_HOPS = max(0, int(os.getenv("TRUSTED_PROXY_HOPS", "0")))
 # Largest request body accepted. Quotes carry up to 3 images of 5 MB each, so the default leaves room for that.
 MAX_BODY_BYTES = int(float(os.getenv("MAX_BODY_MB", "16")) * 1024 * 1024)
 DEFAULT_DB_PASSWORDS = {"", "ingenia", "postgres", "password"}
+# Unpaid orders (no receipt, deposit not confirmed) are cancelled after this many hours and their stock returns.
+UNPAID_ORDER_HOURS = int(os.getenv("UNPAID_ORDER_HOURS", "48"))
+CONFIRM_PROMISE = "Confirmamos tu adelanto el mismo día (lunes a sábado)."
+CATEGORIES = ("decoracion", "coleccionables", "articulados", "doglover", "fidget", "personalizados")
 
 
 def database_url(raw: str) -> str:
@@ -102,6 +109,7 @@ class Product(Base):
     stock: Mapped[int] = mapped_column(Integer, default=0)
     image_url: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
     featured: Mapped[bool] = mapped_column(Boolean, default=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)  # hidden products stay in old orders
 
 
 class Order(Base):
@@ -165,6 +173,7 @@ class Upload(Base):
     name: Mapped[str] = mapped_column(String(40), primary_key=True)  # <32 hex>.<jpg|png|webp>
     created: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     data: Mapped[bytes] = mapped_column(LargeBinary)
+    public: Mapped[bool] = mapped_column(Boolean, default=False)  # product photos: yes. Receipts: never.
 
 
 class ProductOut(BaseModel):
@@ -178,6 +187,54 @@ class ProductOut(BaseModel):
     stock: int
     image_url: Optional[str]
     featured: bool
+
+
+class AdminProductOut(ProductOut):
+    active: bool
+
+
+Money = Field(gt=0, le=99999, max_digits=7, decimal_places=2)
+
+
+class ProductIn(BaseModel):
+    """A new product from the owner's panel."""
+
+    name: str = Field(min_length=2, max_length=120)
+    category: Literal[CATEGORIES]
+    description: str = Field(default="", max_length=400)
+    price: Decimal = Money
+    sale_price: Optional[Decimal] = Field(default=None, gt=0, le=99999, max_digits=7, decimal_places=2)
+    stock: int = Field(default=0, ge=0, le=9999)
+    featured: bool = False
+    active: bool = True
+
+    @field_validator("name", "description")
+    @classmethod
+    def _clean(cls, v):
+        if "\x00" in v:
+            raise ValueError("El texto contiene caracteres no válidos.")
+        return v.strip()
+
+
+class ProductPatch(BaseModel):
+    """Only the fields the owner changed."""
+
+    name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    category: Optional[Literal[CATEGORIES]] = None
+    description: Optional[str] = Field(default=None, max_length=400)
+    price: Optional[Decimal] = Field(default=None, gt=0, le=99999, max_digits=7, decimal_places=2)
+    sale_price: Optional[Decimal] = Field(default=None, gt=0, le=99999, max_digits=7, decimal_places=2)
+    clear_sale_price: bool = False
+    stock: Optional[int] = Field(default=None, ge=0, le=9999)
+    featured: Optional[bool] = None
+    active: Optional[bool] = None
+
+    @field_validator("name", "description")
+    @classmethod
+    def _clean(cls, v):
+        if v is not None and "\x00" in v:
+            raise ValueError("El texto contiene caracteres no válidos.")
+        return v.strip() if v is not None else v
 
 
 PHONE_HELP = "Escribe tu celular de Perú (9 dígitos) o con código de país, por ejemplo +1 831 555 1234."
@@ -267,17 +324,16 @@ def run_migrations() -> None:
 
 
 def seed_products() -> None:
-    """Add any sample products that are missing (matched by name). Never touches existing ones."""
+    """Load the sample catalog into an empty database, once. After that the owner manages products in /admin,
+    so renamed or hidden products are never brought back."""
     with SessionLocal() as s:
-        have = set(s.scalars(select(Product.name)))
-        new = [
+        if s.scalar(select(func.count()).select_from(Product)):
+            return
+        s.add_all(
             Product(name=n, category=c, price=p, sale_price=sp, stock=st, image_url=img, featured=f)
             for n, c, p, sp, st, img, f in SEED
-            if n not in have
-        ]
-        if new:
-            s.add_all(new)
-            s.commit()
+        )
+        s.commit()
 
 
 @asynccontextmanager
@@ -396,9 +452,14 @@ def db():
 
 @app.get("/api/products", response_model=list[ProductOut])
 def products(
-    category: Optional[str] = None, offers: bool = False, featured: bool = False, s: Session = Depends(db)
+    bg: BackgroundTasks,
+    category: Optional[str] = None,
+    offers: bool = False,
+    featured: bool = False,
+    s: Session = Depends(db),
 ):
-    q = select(Product).order_by(Product.id)
+    expire_unpaid_orders(s, bg)
+    q = select(Product).where(Product.active.is_(True)).order_by(Product.id)
     if category:
         q = q.where(Product.category == category)
     if offers:
@@ -512,7 +573,12 @@ def attach(s: Session, name: str):
 
 @app.get("/api/config")
 def config():
-    return {"deposit_percent": int(DEPOSIT_PERCENT), "phone": PHONE}
+    return {
+        "deposit_percent": int(DEPOSIT_PERCENT),
+        "phone": PHONE,
+        "unpaid_order_hours": UNPAID_ORDER_HOURS,
+        "confirm_promise": CONFIRM_PROMISE,
+    }
 
 
 def order_lines(o: Order, s: Session) -> str:
@@ -534,8 +600,10 @@ def create_order(data: OrderIn, bg: BackgroundTasks, request: Request, s: Sessio
     )
     for it in data.items:  # prices and stock always come from the database, never from the browser
         p = s.get(Product, it.product_id, with_for_update=True)
-        if not p or p.stock < it.qty:
-            raise HTTPException(409, f"Sin stock suficiente: {p.name if p else it.product_id}")
+        if not p or not p.active:
+            raise HTTPException(409, "Uno de los productos ya no está disponible. Actualiza la página.")
+        if p.stock < it.qty:
+            raise HTTPException(409, f"Sin stock suficiente: {p.name}")
         price = p.sale_price or p.price
         p.stock -= it.qty
         total += price * it.qty
@@ -553,8 +621,9 @@ def create_order(data: OrderIn, bg: BackgroundTasks, request: Request, s: Sessio
             f"Hola {order.name},\n\n¡Gracias por tu pedido #{order.id}!\n\n{order_lines(order, s)}\n\nTotal: {money(total)}\n"
             f"Para empezar a prepararlo, paga el adelanto del {int(DEPOSIT_PERCENT)} %: {money(dep)}.\n"
             f"Paga por {info}\nEl saldo ({money(bal)}) se paga al recibir o antes del envío.\n\n"
-            f"Después de pagar, envía la captura del comprobante por WhatsApp al {PHONE} o súbela en la página de tu pedido.\n"
-            f"Cuando confirmemos tu adelanto, te avisaremos por este medio.\n\nIngenia 3Design",
+            f"Después de pagar, envía la captura del comprobante por WhatsApp al {PHONE} o súbela en la página de tu pedido:\n"
+            f"{order_link(order)}\n\n{CONFIRM_PROMISE} Si no recibimos el adelanto en {UNPAID_ORDER_HOURS} horas, "
+            f"el pedido se cancela y los productos vuelven a estar disponibles.\n\nIngenia 3Design",
         )
     bg.add_task(
         notify_owner,
@@ -569,7 +638,99 @@ def create_order(data: OrderIn, bg: BackgroundTasks, request: Request, s: Sessio
         "balance": bal,
         "status": order.status,
         "pay_info": info,
+        "link": order_link(order),
     }
+
+
+def order_link(o: Order) -> str:
+    """The customer's private page for one order (works without logging in; the token is the key)."""
+    return f"{SITE_URL}/pedido/{o.id}?t={o.token}"
+
+
+def find_order(s: Session, oid: int, token: str) -> Order:
+    o = s.get(Order, oid)
+    if not o or not secrets.compare_digest(token.encode(), (o.token or "x").encode()):
+        raise HTTPException(404, "Pedido no encontrado")
+    return o
+
+
+@app.get("/api/orders/{oid}")
+def order_page(
+    oid: int,
+    request: Request,
+    bg: BackgroundTasks,
+    x_order_token: str = Header(default=""),
+    s: Session = Depends(db),
+):
+    """What the customer sees on /pedido/<id>. The token travels in a header so it never appears in server logs."""
+    limit(request, 120)
+    expire_unpaid_orders(s, bg)
+    o = find_order(s, oid, x_order_token)
+    waiting = o.status == "pendiente" and not o.voucher
+    return {
+        "id": o.id,
+        "created": o.created,
+        "first_name": o.name.split()[0],
+        "status": o.status,
+        "status_label": STATE[o.status],
+        "items": [
+            {"name": s.get(Product, i.product_id).name, "qty": i.qty, "unit_price": i.unit_price}
+            for i in o.items
+        ],
+        "total": o.total,
+        "deposit": o.deposit,
+        "balance": o.total - o.deposit,
+        "payment_method": o.payment_method,
+        "pay_info": pay_info(o.payment_method),
+        "delivery": o.delivery,
+        "has_voucher": bool(o.voucher),
+        "has_email": bool(o.email),
+        "expires_at": (o.created + timedelta(hours=UNPAID_ORDER_HOURS)).isoformat() + "Z"
+        if waiting
+        else None,
+        "confirm_promise": CONFIRM_PROMISE,
+    }
+
+
+_last_expiry_check = 0.0
+
+
+def expire_unpaid_orders(s: Session, bg: Optional[BackgroundTasks] = None, force: bool = False) -> int:
+    """Cancel orders that waited longer than UNPAID_ORDER_HOURS without a receipt, and return their stock.
+
+    Runs at most every 5 minutes, piggybacking on normal traffic (no scheduler needed). Orders with a receipt
+    are left alone: the owner still has to look at them.
+    """
+    global _last_expiry_check
+    now = time.time()
+    if not force and now - _last_expiry_check < 300:
+        return 0
+    _last_expiry_check = now
+    cutoff = utcnow() - timedelta(hours=UNPAID_ORDER_HOURS)
+    stale = s.scalars(
+        select(Order)
+        .where(Order.status == "pendiente", Order.voucher.is_(None), Order.created < cutoff)
+        .with_for_update(skip_locked=True)
+    ).all()
+    for o in stale:
+        for i in o.items:
+            s.get(Product, i.product_id).stock += i.qty
+        o.status = "cancelado"
+        note = f"Cancelado automáticamente: sin adelanto en {UNPAID_ORDER_HOURS} h."
+        o.notes = (f"{o.notes} | {note}" if o.notes else note)[:500]
+        if o.email and bg is not None:
+            bg.add_task(
+                send_email,
+                o.email,
+                f"Tu pedido #{o.id} fue cancelado | Ingenia 3Design",
+                f"Hola {o.name},\n\nComo no recibimos el adelanto en {UNPAID_ORDER_HOURS} horas, cancelamos tu pedido "
+                f"#{o.id} y los productos volvieron a estar disponibles.\nSi ya pagaste o aún lo quieres, escríbenos por "
+                f"WhatsApp al {PHONE} y lo vemos.\n\nIngenia 3Design",
+            )
+    if stale:
+        s.commit()
+        log.info("Cancelled %d unpaid order(s) older than %d h", len(stale), UNPAID_ORDER_HOURS)
+    return len(stale)
 
 
 @app.post("/api/orders/{oid}/comprobante")
@@ -582,9 +743,9 @@ async def upload_voucher(
     s: Session = Depends(db),
 ):
     limit(request)
-    o = s.get(Order, oid)
-    if not o or not secrets.compare_digest(token.encode(), (o.token or "x").encode()):
-        raise HTTPException(404, "Pedido no encontrado")
+    o = find_order(s, oid, token)
+    if o.status == "cancelado":
+        raise HTTPException(409, f"Este pedido fue cancelado. Escríbenos por WhatsApp al {PHONE} y lo vemos.")
     if o.status != "pendiente":
         raise HTTPException(409, "Este pedido ya no acepta comprobantes. Escríbenos por WhatsApp.")
     previous, o.voucher = o.voucher, await save_image(file, s)
@@ -697,7 +858,8 @@ class StatusIn(BaseModel):
 
 
 @app.get("/api/admin/orders", dependencies=[Depends(admin)])
-def admin_orders(s: Session = Depends(db)):
+def admin_orders(bg: BackgroundTasks, s: Session = Depends(db)):
+    expire_unpaid_orders(s, bg)
     return [
         {
             "id": o.id,
@@ -715,6 +877,7 @@ def admin_orders(s: Session = Depends(db)):
             "deposit": o.deposit,
             "voucher": o.voucher,
             "notes": o.notes,
+            "link": order_link(o),
             "items": [
                 {"name": s.get(Product, i.product_id).name, "qty": i.qty, "unit_price": i.unit_price}
                 for i in o.items
@@ -791,6 +954,93 @@ def admin_file(name: str, s: Session = Depends(db)):
     if not upload:
         raise HTTPException(404)
     return Response(upload.data, media_type=MIME[name.rsplit(".", 1)[1]])
+
+
+# ---------- Productos (panel de la dueña) ----------
+PRODUCT_PHOTO_MAX = 12 * 1024 * 1024  # phone photos are big; they are shrunk before saving
+PRODUCT_PHOTO_SIDE = 1600
+Image.MAX_IMAGE_PIXELS = 50_000_000  # refuse "decompression bomb" images
+
+
+def product_photo(data: bytes) -> bytes:
+    """Turn a phone photo into a web-friendly WEBP: upright, at most 1600 px, no EXIF (so no GPS location)."""
+    try:
+        with Image.open(BytesIO(data)) as img:
+            if img.format not in ("JPEG", "PNG", "WEBP", "MPO"):
+                raise UnidentifiedImageError
+            img = ImageOps.exif_transpose(img)
+            img.thumbnail((PRODUCT_PHOTO_SIDE, PRODUCT_PHOTO_SIDE))
+            out = BytesIO()
+            img.convert("RGB").save(out, "WEBP", quality=82, method=4)
+            return out.getvalue()
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, SyntaxError):
+        raise HTTPException(422, "Solo se aceptan fotos JPG, PNG o WEBP.") from None
+
+
+@app.get("/api/admin/products", response_model=list[AdminProductOut], dependencies=[Depends(admin)])
+def admin_products(s: Session = Depends(db)):
+    return s.scalars(select(Product).order_by(Product.id.desc())).all()
+
+
+def check_prices(price: Decimal, sale_price: Optional[Decimal]) -> None:
+    if sale_price is not None and sale_price >= price:
+        raise HTTPException(422, "El precio de oferta debe ser menor que el precio normal.")
+
+
+@app.post(
+    "/api/admin/products", status_code=201, response_model=AdminProductOut, dependencies=[Depends(admin)]
+)
+def admin_create_product(data: ProductIn, s: Session = Depends(db)):
+    check_prices(data.price, data.sale_price)
+    p = Product(**data.model_dump(), image_url=None)
+    s.add(p)
+    s.commit()
+    return p
+
+
+@app.patch("/api/admin/products/{pid}", response_model=AdminProductOut, dependencies=[Depends(admin)])
+def admin_update_product(pid: int, data: ProductPatch, s: Session = Depends(db)):
+    p = s.get(Product, pid)
+    if not p:
+        raise HTTPException(404)
+    changes = data.model_dump(exclude_unset=True, exclude={"clear_sale_price"})
+    if data.clear_sale_price:
+        changes["sale_price"] = None
+    price = changes.get("price", p.price)
+    check_prices(price, changes["sale_price"] if "sale_price" in changes else p.sale_price)
+    for field, value in changes.items():
+        setattr(p, field, value)
+    s.commit()
+    return p
+
+
+@app.post("/api/admin/products/{pid}/foto", response_model=AdminProductOut, dependencies=[Depends(admin)])
+async def admin_product_photo(pid: int, file: UploadFile = File(), s: Session = Depends(db)):
+    p = s.get(Product, pid)
+    if not p:
+        raise HTTPException(404)
+    data = await file.read(PRODUCT_PHOTO_MAX + 1)
+    if len(data) > PRODUCT_PHOTO_MAX:
+        raise HTTPException(413, "La foto debe pesar menos de 12 MB.")
+    name = f"{uuid.uuid4().hex}.webp"
+    s.add(Upload(name=name, data=product_photo(data), public=True))
+    old = p.image_url or ""
+    p.image_url = f"/api/images/{name}"
+    if old.startswith("/api/images/") and (previous := s.get(Upload, old.removeprefix("/api/images/"))):
+        s.delete(previous)  # the replaced photo is no longer used anywhere
+    s.commit()
+    return p
+
+
+@app.get("/api/images/{name}")
+def public_image(name: str, s: Session = Depends(db)):
+    """Product photos uploaded in /admin. Only images marked public: receipts and quote photos never come out here."""
+    upload = s.get(Upload, name) if re.fullmatch(r"[0-9a-f]{32}\.webp", name) else None
+    if not upload or not upload.public:
+        raise HTTPException(404)
+    return Response(
+        upload.data, media_type="image/webp", headers={"Cache-Control": "public, max-age=31536000, immutable"}
+    )
 
 
 @app.get("/api/admin/contacts", dependencies=[Depends(admin)])

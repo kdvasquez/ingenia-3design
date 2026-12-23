@@ -1947,3 +1947,101 @@ body {
   border-color: var(--sand);
   color: var(--cream);
 }
+
+/* Order page (pedido.ts) and the products tab of the owner panel (admin-products.ts) */
+.alt-upload {
+  margin-top: 0.75rem;
+}
+.alt-upload summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.status-box {
+  max-width: 620px;
+  margin: 0 auto 1.5rem;
+  text-align: center;
+}
+.order-sum {
+  max-width: 620px;
+  margin: 0 auto 1rem;
+}
+.order-sum ul {
+  list-style: none;
+  padding: 0;
+}
+.order-sum li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.25rem 0;
+}
+.linklike {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+}
+.prod-row {
+  display: grid;
+  grid-template-columns: 72px 1fr auto;
+  gap: 1rem;
+  align-items: center;
+}
+.prod-row img,
+.prod-row .noimg {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 8px;
+}
+.prod-row .noimg {
+  display: grid;
+  place-items: center;
+  background: var(--line, #eee);
+  font-size: 0.75rem;
+}
+.prod-row small {
+  display: block;
+  color: var(--muted);
+}
+.prod-row p {
+  margin: 0.25rem 0 0;
+}
+.prod-row.off {
+  opacity: 0.6;
+}
+.prod-form label {
+  display: block;
+  margin-bottom: 0.75rem;
+}
+.prod-form .row3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.75rem;
+}
+.search {
+  flex: 1;
+  min-width: 160px;
+}
+.ok {
+  color: #2f6b3a;
+}
+@media (max-width: 560px) {
+  .prod-row {
+    grid-template-columns: 56px 1fr;
+  }
+  .prod-row img,
+  .prod-row .noimg {
+    width: 56px;
+    height: 56px;
+  }
+  .prod-row .acts {
+    grid-column: 1 / -1;
+  }
+  .prod-form .row3 {
+    grid-template-columns: 1fr;
+  }
+}

@@ -479,3 +479,160 @@ def test_brevo_retries_without_attachments_and_never_raises(monkeypatch):
 
     monkeypatch.setattr(notify.urllib.request, "urlopen", broken)
     notify.send_email("a@example.com", "S", "B")  # logged, not raised
+
+
+# --- product editor ---------------------------------------------------------------------------------------
+
+
+def _jpeg_with_gps(size=(3000, 2000)):
+    from io import BytesIO
+
+    from PIL import Image
+
+    img = Image.new("RGB", size, (200, 120, 40))
+    exif = Image.Exif()
+    gps = exif.get_ifd(0x8825)  # GPS block, like a phone photo
+    gps[1], gps[2] = "S", (16.0, 24.0, 0.0)  # Arequipa
+    exif[0x0112] = 6  # "rotate 90°" orientation flag
+    out = BytesIO()
+    img.save(out, "JPEG", exif=exif)
+    return out.getvalue()
+
+
+def test_owner_can_create_edit_and_hide_products(client):
+    body = {"name": "Maceta gato", "category": "decoracion", "price": 35, "stock": 4, "description": "Linda"}
+    assert client.post("/api/admin/products", json=body).status_code == 401
+    p = client.post("/api/admin/products", json=body, headers=ADMIN).json()
+    assert p["active"] and p["image_url"] is None
+    assert any(x["id"] == p["id"] for x in client.get("/api/products").json())
+    r = client.patch(f"/api/admin/products/{p['id']}", json={"sale_price": 30, "stock": 2}, headers=ADMIN)
+    assert r.json()["sale_price"] == "30.00" and r.json()["stock"] == 2
+    assert (
+        client.patch(f"/api/admin/products/{p['id']}", json={"sale_price": 50}, headers=ADMIN).status_code
+        == 422
+    )
+    r = client.patch(f"/api/admin/products/{p['id']}", json={"clear_sale_price": True}, headers=ADMIN)
+    assert r.json()["sale_price"] is None
+    client.patch(f"/api/admin/products/{p['id']}", json={"active": False}, headers=ADMIN)
+    assert not any(x["id"] == p["id"] for x in client.get("/api/products").json())
+    assert any(x["id"] == p["id"] for x in client.get("/api/admin/products", headers=ADMIN).json())
+    assert client.post("/api/orders", json=order_body(p["id"])).status_code == 409  # hidden = not for sale
+
+
+def test_bad_product_data_is_refused(client):
+    base = {"name": "Maceta", "category": "decoracion", "price": 35}
+    for bad in ({"category": "armas"}, {"price": -1}, {"price": 0}, {"stock": -2}, {"name": "x\u0000y"}):
+        assert client.post("/api/admin/products", json={**base, **bad}, headers=ADMIN).status_code == 422
+    assert (
+        client.post("/api/admin/products", json={**base, "sale_price": 40}, headers=ADMIN).status_code == 422
+    )
+
+
+def test_product_photo_is_resized_rotated_and_stripped_of_location(client):
+    from io import BytesIO
+
+    from PIL import Image
+
+    p = client.post(
+        "/api/admin/products", json={"name": "Foto", "category": "decoracion", "price": 10}, headers=ADMIN
+    )
+    pid = p.json()["id"]
+    r = client.post(
+        f"/api/admin/products/{pid}/foto",
+        files={"file": ("a.jpg", _jpeg_with_gps(), "image/jpeg")},
+        headers=ADMIN,
+    )
+    assert r.status_code == 200
+    url = r.json()["image_url"]
+    assert url.startswith("/api/images/") and url.endswith(".webp")
+    img_resp = client.get(url)
+    assert img_resp.status_code == 200 and "immutable" in img_resp.headers["cache-control"]
+    img = Image.open(BytesIO(img_resp.content))
+    assert img.format == "WEBP" and max(img.size) == 1600 and img.size[1] > img.size[0]  # upright portrait
+    assert not img.getexif().get(0x8825)  # no GPS
+    # a new photo replaces (and deletes) the old one
+    r2 = client.post(
+        f"/api/admin/products/{pid}/foto",
+        files={"file": ("b.jpg", _jpeg_with_gps((800, 800)), "image/jpeg")},
+        headers=ADMIN,
+    )
+    assert client.get(url).status_code == 404 and client.get(r2.json()["image_url"]).status_code == 200
+    bad = client.post(
+        f"/api/admin/products/{pid}/foto", files={"file": ("x.jpg", b"<html>", "image/jpeg")}, headers=ADMIN
+    )
+    assert bad.status_code == 422
+
+
+def test_receipts_are_never_public(client, product):
+    order = client.post("/api/orders", json=order_body(product["id"])).json()
+    _voucher(client, order)
+    name = next(o for o in client.get("/api/admin/orders", headers=ADMIN).json() if o["id"] == order["id"])[
+        "voucher"
+    ]
+    assert client.get(f"/api/images/{name}").status_code == 404
+    with main.SessionLocal() as s:
+        stem = name.split(".")[0]
+        assert s.get(main.Upload, name) is not None  # exists, but privately
+    assert client.get(f"/api/images/{stem}.webp").status_code == 404
+
+
+def test_seed_does_not_bring_back_renamed_products(client):
+    with main.SessionLocal() as s:
+        first = s.scalars(main.select(main.Product).order_by(main.Product.id)).first()
+        old_name, first.name = first.name, "Renombrado por la dueña"
+        s.commit()
+    main.seed_products()
+    with main.SessionLocal() as s:
+        assert s.scalar(main.select(main.func.count()).where(main.Product.name == old_name)) == 0
+
+
+# --- customer's order page and unpaid-order expiry --------------------------------------------------------
+
+
+def test_customer_order_page(client, product):
+    order = client.post("/api/orders", json=order_body(product["id"], qty=2)).json()
+    assert order["link"].endswith(f"/pedido/{order['id']}?t={order['token']}")
+    assert client.get(f"/api/orders/{order['id']}").status_code == 404  # no token
+    assert client.get(f"/api/orders/{order['id']}", headers={"X-Order-Token": "0" * 32}).status_code == 404
+    page = client.get(f"/api/orders/{order['id']}", headers={"X-Order-Token": order["token"]}).json()
+    assert page["status"] == "pendiente" and page["first_name"] == "Ana" and page["items"][0]["qty"] == 2
+    assert page["expires_at"] and not page["has_voucher"] and "phone" not in page
+    _voucher(client, order)
+    page = client.get(f"/api/orders/{order['id']}", headers={"X-Order-Token": order["token"]}).json()
+    assert page["has_voucher"] and page["expires_at"] is None
+
+
+def _age(order_id, hours):
+    from datetime import timedelta
+
+    with main.SessionLocal() as s:
+        o = s.get(main.Order, order_id)
+        o.created = main.utcnow() - timedelta(hours=hours)
+        s.commit()
+
+
+def test_unpaid_orders_expire_and_return_stock(client, product):
+    stale = client.post("/api/orders", json=order_body(product["id"], qty=2)).json()
+    fresh = client.post("/api/orders", json=order_body(product["id"])).json()
+    paid = client.post("/api/orders", json=order_body(product["id"])).json()
+    _voucher(client, paid)
+    _age(stale["id"], 49)
+    _age(paid["id"], 49)  # has a receipt: the owner must look at it, never auto-cancelled
+    before = stock_of(product["id"])
+    with main.SessionLocal() as s:
+        assert main.expire_unpaid_orders(s, force=True) == 1
+    assert stock_of(product["id"]) == before + 2
+    statuses = {o["id"]: o for o in client.get("/api/admin/orders", headers=ADMIN).json()}
+    assert (
+        statuses[stale["id"]]["status"] == "cancelado" and "automáticamente" in statuses[stale["id"]]["notes"]
+    )
+    assert statuses[fresh["id"]]["status"] == "pendiente" and statuses[paid["id"]]["status"] == "pendiente"
+    late = _voucher(client, stale)
+    assert late.status_code == 409 and "cancelado" in late.json()["detail"]
+    with main.SessionLocal() as s:
+        assert main.expire_unpaid_orders(s, force=True) == 0  # nothing left to do, stock not returned twice
+
+
+def test_config_tells_the_site_the_rules(client):
+    c = client.get("/api/config").json()
+    assert c["unpaid_order_hours"] == 48 and "mismo día" in c["confirm_promise"]

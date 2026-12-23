@@ -1,95 +1,17 @@
 /**
- * Checkout page. Step 1: customer details and the order summary. Step 2 (after the order is created): Yape/Plin payment instructions and the receipt upload.
+ * Checkout page: customer details and the order summary. After "Confirmar pedido" the customer goes to their own
+ * order page (/pedido/<id>?t=<token>, see pedido.ts) with the payment instructions and the receipt upload.
  */
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
-import { Api, Cart, OrderResult, WHATSAPP, money } from './services';
+import { Router, RouterLink } from '@angular/router';
+import { Api, Cart, money } from './services';
 import { PHONE_ERROR, PHONE_HINT, normalizePhone } from './phone';
-type Saved = OrderResult & { name: string; method: string; email: boolean };
 @Component({
   standalone: true,
   imports: [FormsModule, RouterLink],
   template: ` <main class="co">
-    @if (done(); as d) {
-      <header class="sec-head">
-        <h2>Pedido #{{ d.id }} recibido</h2>
-        <p>Sigue estos 3 pasos para que empecemos a prepararlo.</p>
-      </header>
-      <ol class="steps">
-        <li class="step">
-          <span class="n">1</span>
-          <div>
-            <h3>Paga el adelanto de {{ money(d.deposit) }}</h3>
-            <p>
-              Es el 50 % de tu pedido ({{ money(d.total) }}). El saldo de {{ money(d.balance) }} lo pagas al
-              recibir o antes del envío.
-            </p>
-            <p class="payinfo">{{ d.pay_info }}</p>
-            @if (d.method !== 'transferencia') {
-              <p>
-                <button class="btn alt" type="button" (click)="copy()">
-                  {{ copied() ? 'Número copiado' : 'Copiar número ' + phone }}
-                </button>
-              </p>
-              @if (qr()) {
-                <img
-                  class="qr"
-                  src="/pagos/qr.png"
-                  alt="Código QR para pagar"
-                  width="200"
-                  height="200"
-                  (error)="qr.set(false)"
-                />
-              }
-            }
-          </div>
-        </li>
-        <li class="step">
-          <span class="n">2</span>
-          <div>
-            <h3>Envíanos tu comprobante</h3>
-            <p>Después de pagar, mándanos la captura. La forma más rápida es por WhatsApp:</p>
-            <p>
-              <a class="btn" [href]="wa(d)" target="_blank" rel="noopener">Enviar comprobante por WhatsApp</a>
-            </p>
-            @if (!uploaded()) {
-              <p class="or">o súbela aquí:</p>
-              <label class="file"
-                >Captura del comprobante (JPG, PNG o WEBP)<input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  (change)="file = $any($event.target).files?.[0] ?? null"
-              /></label>
-              <p>
-                <button class="btn alt" type="button" (click)="upload(d)" [disabled]="busy()">
-                  Subir comprobante
-                </button>
-              </p>
-            } @else {
-              <p role="status"><strong>¡Comprobante recibido!</strong> Lo revisaremos pronto.</p>
-            }
-            @if (error()) {
-              <p role="alert" class="err">{{ error() }}</p>
-            }
-          </div>
-        </li>
-        <li class="step">
-          <span class="n">3</span>
-          <div>
-            <h3>Te confirmamos</h3>
-            <p>
-              Cuando verifiquemos tu pago te avisaremos
-              @if (d.email) {
-                por correo y
-              }
-              por WhatsApp para coordinar la entrega.
-            </p>
-          </div>
-        </li>
-      </ol>
-      <p style="text-align:center"><a routerLink="/catalogo">Seguir viendo el catálogo</a></p>
-    } @else if (cart.lines().length === 0) {
+    @if (cart.lines().length === 0) {
       <header class="sec-head"><h2>Tu pedido</h2></header>
       <div class="panel" style="max-width:520px;margin:auto;text-align:center">
         <p>Aún no agregaste productos.</p>
@@ -219,10 +141,9 @@ type Saved = OrderResult & { name: string; method: string; email: boolean };
 export class Carrito {
   cart = inject(Cart);
   api = inject(Api);
+  router = inject(Router);
   money = money;
   phoneHint = PHONE_HINT;
-  file: File | null = null;
-  phone = '941 411 955';
   deliveries = [
     ['recojo', 'Recojo en Arequipa', 'Coordinamos el punto de recojo por WhatsApp'],
     ['delivery_arequipa', 'Delivery en Arequipa', 'Te lo llevamos a tu dirección'],
@@ -245,39 +166,8 @@ export class Carrito {
     payment_method: 'yape',
     notes: '',
   };
-  done = signal<Saved | null>(null);
   error = signal('');
   busy = signal(false);
-  uploaded = signal(false);
-  qr = signal(true);
-  copied = signal(false);
-  constructor() {
-    try {
-      const s = sessionStorage.getItem('ing_order');
-      if (s && this.cart.lines().length === 0) this.done.set(JSON.parse(s));
-    } catch {
-      /* sin almacenamiento */
-    }
-  }
-  wa(d: Saved) {
-    return (
-      `https://wa.me/${WHATSAPP}?text=` +
-      encodeURIComponent(
-        `Hola, soy ${d.name}. Pagué el adelanto de ${money(d.deposit)} de mi pedido #${d.id}. Te envío mi comprobante.`,
-      )
-    );
-  }
-  copy() {
-    navigator.clipboard?.writeText(this.phone.replace(/\D/g, '')).then(
-      () => {
-        this.copied.set(true);
-        setTimeout(() => this.copied.set(false), 2500);
-      },
-      () => {
-        /* sin permiso */
-      },
-    );
-  }
   send() {
     this.error.set('');
     const f = this.f;
@@ -313,16 +203,9 @@ export class Carrito {
     };
     this.api.order(body).subscribe({
       next: (r) => {
-        const s: Saved = { ...r, name: f.name.trim(), method: f.payment_method, email: !!f.email.trim() };
-        this.done.set(s);
         this.cart.clear();
         this.busy.set(false);
-        window.scrollTo({ top: 0 });
-        try {
-          sessionStorage.setItem('ing_order', JSON.stringify(s));
-        } catch {
-          /* ok */
-        }
+        this.router.navigate(['/pedido', r.id], { queryParams: { t: r.token } });
       },
       error: (e) => {
         this.busy.set(false);
@@ -330,28 +213,6 @@ export class Carrito {
           typeof e.error?.detail === 'string'
             ? e.error.detail
             : 'Revisa tus datos: nombre y celular son obligatorios.',
-        );
-      },
-    });
-  }
-  upload(d: Saved) {
-    if (!this.file) {
-      this.error.set('Elige primero la imagen de tu comprobante.');
-      return;
-    }
-    this.error.set('');
-    this.busy.set(true);
-    this.api.voucher(d.id, d.token, this.file).subscribe({
-      next: () => {
-        this.uploaded.set(true);
-        this.busy.set(false);
-      },
-      error: (e) => {
-        this.busy.set(false);
-        this.error.set(
-          typeof e.error?.detail === 'string'
-            ? e.error.detail
-            : 'No se pudo subir la imagen. Envíala por WhatsApp.',
         );
       },
     });

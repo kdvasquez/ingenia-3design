@@ -71,6 +71,7 @@ Nothing else to do here. The API creates the tables and loads the sample product
 | `MAIL_FROM` | The sender you verified in Brevo, e.g. `Ingenia 3Design <ingenia3design@gmail.com>` | For email |
 | `OWNER_EMAIL` | Where order, quote and message alerts go | For email |
 | `DEPOSIT_PERCENT` | `50` | Optional |
+| `UNPAID_ORDER_HOURS` | `48`: orders without a receipt are cancelled after this long and their stock returns | Optional |
 | `OWNER_WHATSAPP`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID`, `WHATSAPP_TEMPLATE` | See README | Optional |
 
 Don't set `PORT`; Render sets it. No disk is needed, because uploads are stored in the database.
@@ -112,10 +113,11 @@ On a phone and on a computer:
 3. Add 2 of a product, open **Mi pedido** and place an order with your own phone and email. The instructions show the deposit and the Yape name.
 4. Upload a screenshot as the receipt. The owner's email arrives with it attached.
 5. Open `/admin`, log in with the admin key, and open the receipt. **Confirmar adelanto** sends you the confirmation email.
-6. **Cancel** a second test order; that product's stock goes back up.
-7. Send **Contacto** and a **Cotizar** request with an image. Both appear in `/admin`.
-8. `https://<api-address>/docs` returns **404**.
-9. On Render, restart the API (**Manual Deploy → Restart service**) and open the old receipt in `/admin` again. It must still be there.
+6. In `/admin` → **Productos**, change a price and add a test product with a photo from your phone; check it in the catalog, then hide it.
+7. **Cancel** a second test order; that product's stock goes back up.
+8. Send **Contacto** and a **Cotizar** request with an image. Both appear in `/admin`.
+9. `https://<api-address>/docs` returns **404**.
+10. On Render, restart the API (**Manual Deploy → Restart service**) and open the old receipt in `/admin` again. It must still be there.
 
 Test email on its own from the API's **Shell** tab on Render (paid instances), or locally:
 

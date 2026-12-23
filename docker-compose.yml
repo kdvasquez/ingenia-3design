@@ -16,6 +16,7 @@ services:
       UPLOAD_DIR: /data/uploads
       SITE_URL: ${SITE_URL:-http://localhost:4200}
       DEPOSIT_PERCENT: ${DEPOSIT_PERCENT:-50}
+      UNPAID_ORDER_HOURS: ${UNPAID_ORDER_HOURS:-48}
       YAPE_NAME: ${YAPE_NAME:-}
       BANK_INFO: ${BANK_INFO:-Te enviaremos los datos de la cuenta por WhatsApp.}
       BREVO_API_KEY: ${BREVO_API_KEY:-}

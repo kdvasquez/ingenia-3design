@@ -83,7 +83,7 @@ const DOCS: Record<string, { title: string; secs: Sec[] }> = {
       ],
       [
         'Adelanto y pago',
-        'Para empezar a preparar tu pedido pedimos un adelanto del 50 % por Yape, Plin o transferencia bancaria. Tu pedido se confirma cuando verificamos ese pago. El saldo se paga al recibir o antes del envío.',
+        'Para empezar a preparar tu pedido pedimos un adelanto del 50 % por Yape, Plin o transferencia bancaria. Tu pedido se confirma cuando verificamos ese pago; lo hacemos el mismo día (lunes a sábado). Si no recibimos el adelanto en 48 horas, el pedido se cancela y los productos vuelven a estar disponibles. El saldo se paga al recibir o antes del envío.',
       ],
       [
         'Productos personalizados y cotizaciones',

@@ -1,11 +1,13 @@
 /**
- * Owner panel at /admin: sign in with the admin key, review orders and receipts, confirm payments, read quotes and messages.
+ * Owner panel at /admin: sign in with the admin key, review orders and receipts, confirm payments, read quotes and
+ * messages, and manage products (admin-products.ts).
  */
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { DatePipe } from '@angular/common';
 import { Api, AdminContact, AdminOrder, AdminQuote, money } from './services';
 import { waDigits } from './phone';
+import { AdminProducts } from './admin-products';
 const ESTADO: Record<string, string> = {
   pendiente: 'Esperando adelanto',
   adelanto_pagado: 'Adelanto recibido',
@@ -14,7 +16,7 @@ const ESTADO: Record<string, string> = {
 };
 @Component({
   standalone: true,
-  imports: [FormsModule, DatePipe],
+  imports: [FormsModule, DatePipe, AdminProducts],
   template: ` <main style="max-width:900px">
     <header class="sec-head"><h2>Panel de pedidos</h2></header>
     @if (!ok()) {
@@ -34,6 +36,7 @@ const ESTADO: Record<string, string> = {
         ><button [class.on]="tab() === 'c'" (click)="tab.set('c')">
           Cotizaciones ({{ nuevas() }} nuevas)</button
         ><button [class.on]="tab() === 'm'" (click)="tab.set('m')">Mensajes ({{ contacts().length }})</button
+        ><button [class.on]="tab() === 'x'" (click)="tab.set('x')">Productos</button
         ><button (click)="load()">Actualizar</button>
       </div>
       @if (error()) {
@@ -80,6 +83,7 @@ const ESTADO: Record<string, string> = {
             } @else if (o.status === 'pendiente') {
               <p style="color:var(--muted)">Aún no subió comprobante.</p>
             }
+            <p><a [href]="o.link" target="_blank" rel="noopener">Ver la página del cliente</a></p>
             @if (o.status !== 'cancelado' && o.status !== 'pagado') {
               <p class="acts">
                 @if (o.status === 'pendiente') {
@@ -93,6 +97,8 @@ const ESTADO: Record<string, string> = {
         } @empty {
           <p>No hay pedidos todavía.</p>
         }
+      } @else if (tab() === 'x') {
+        <app-admin-products [key]="key" />
       } @else if (tab() === 'm') {
         @for (c of contacts(); track c.id) {
           <article class="adm">
@@ -163,7 +169,7 @@ export class Admin {
   key = '';
   ok = signal(false);
   error = signal('');
-  tab = signal<'p' | 'c' | 'm'>('p');
+  tab = signal<'p' | 'c' | 'm' | 'x'>('p');
   contacts = signal<AdminContact[]>([]);
   orders = signal<AdminOrder[]>([]);
   quotes = signal<AdminQuote[]>([]);
