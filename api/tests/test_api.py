@@ -636,3 +636,22 @@ def test_unpaid_orders_expire_and_return_stock(client, product):
 def test_config_tells_the_site_the_rules(client):
     c = client.get("/api/config").json()
     assert c["unpaid_order_hours"] == 48 and "mismo día" in c["confirm_promise"]
+
+
+def test_browser_may_send_every_custom_header_the_site_uses(client):
+    """The site runs on another address than the API, so each custom header must pass the CORS preflight."""
+    for path, method, header in (
+        ("/api/orders/1", "GET", "x-order-token"),
+        ("/api/admin/orders", "GET", "x-admin-key"),
+        ("/api/orders", "POST", "content-type"),
+    ):
+        r = client.options(
+            path,
+            headers={
+                "Origin": main.SITE_URL,
+                "Access-Control-Request-Method": method,
+                "Access-Control-Request-Headers": header,
+            },
+        )
+        assert r.status_code == 200, header
+        assert header in r.headers["access-control-allow-headers"].lower(), header

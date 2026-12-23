@@ -2,7 +2,7 @@
  * Policy pages (shipping, returns, privacy, terms). All four share one component; the text lives in DOCS below.
  */
 import { Component, inject } from '@angular/core';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute } from '@angular/router';
 import { WHATSAPP } from './services';
 type Sec = [string, string];
 const DOCS: Record<string, { title: string; secs: Sec[] }> = {
@@ -103,7 +103,6 @@ const DOCS: Record<string, { title: string; secs: Sec[] }> = {
 };
 @Component({
   standalone: true,
-  imports: [RouterLink],
   template: ` <main style="max-width:760px">
     <header class="sec-head">
       <h2>{{ d.title }}</h2>

@@ -420,7 +420,7 @@ app.add_middleware(
     # Production: only the shop itself may call the API from a browser. Development also allows ng serve.
     allow_origins=[SITE_URL] + ([] if PRODUCTION else ["http://localhost:4200"]),
     allow_methods=["GET", "POST", "PATCH"],
-    allow_headers=["Content-Type", "X-Admin-Key"],
+    allow_headers=["Content-Type", "X-Admin-Key", "X-Order-Token"],
 )
 
 
